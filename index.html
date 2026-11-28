@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Interpreter Foundation Video Dashboard</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <style>
@@ -81,12 +82,19 @@
   .toggle { font:inherit; font-size:12px; border:1px solid var(--line); background:#fff; border-radius:99px; padding:3px 10px; cursor:pointer; color:var(--mute); }
   .toggle.on { background:#e7f0f8; color:var(--acc); border-color:#b7cbe0; font-weight:600; }
   .toolbar { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin:0 0 8px; }
+  .filter-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; align-self:center; margin-left:auto; padding-top:18px; }
+  .btn { font:inherit; font-size:14px; font-weight:600; color:#fff; background:var(--acc); border:1px solid var(--acc); border-radius:6px; padding:8px 14px; cursor:pointer; line-height:1.2; white-space:nowrap; }
+  .btn:hover { background:#163a5c; }
+  .btn:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+  .btn-small { font-size:12px; font-weight:600; padding:6px 10px; color:var(--acc); background:#fff; border:1px solid #b7cbe0; }
+  .btn-small:hover { color:var(--acc); background:#e7f0f8; }
   @media (max-width:800px) {
     header, main { padding-left:12px; padding-right:12px; }
     /* The range control is taller than the old dropdown; pinning it on a phone covers the chart. */
     .filters { position:static; padding:10px 12px; }
     .filters select, .filters input[type=date] { max-width:none; font-size:16px; min-width:0; }
     .filter-controls > label, .range-filter { flex-basis:100%; max-width:none; }
+    .filter-actions { margin-left:0; padding-top:0; width:100%; }
     .range-row { flex-wrap:wrap; }
     .dual-col { order:-1; flex-basis:100%; }
     .range-row > label { flex:1 1 calc(50% - 8px); max-width:calc(50% - 5px); }
@@ -126,6 +134,10 @@
             <input type="date" id="tfTo" aria-label="Posted to">
           </label>
         </div>
+      </div>
+      <div class="filter-actions">
+        <button type="button" class="btn" id="downloadCsv">Download CSV</button>
+        <button type="button" class="btn btn-small" id="downloadTimeline" title="Per-run totals for each platform, across every collection run. Not limited by the filters.">Timeline CSV</button>
       </div>
     </div>
     <p class="muted summary" id="filterSummary"></p>
@@ -186,6 +198,7 @@ let seriesSel = "all", tfFrom = "", tfTo = "";
 let rangeMinDate = "", rangeMaxDate = "", rangeDays = 0;
 let rangeBound = false, applyTimer = 0, applyQueued = false, appliedKey = "";
 let episodeRecs = [], videoRecs = [], rowMap = new Map();
+let videosByEp = new Map(), videosByRecKey = new Map();
 let sortKey = "tviews", sortDir = -1, selected = null;
 let hiddenGrps = new Set();
 let EPCOLS = [];
@@ -247,6 +260,21 @@ function buildRows() {
   rowMap = new Map();
   episodeRecs.forEach(r => rowMap.set(r.key, r));
   videoRecs.forEach(r => rowMap.set(r.key, r));
+  indexVideos();
+}
+function indexVideos() {
+  videosByEp = new Map();
+  videosByRecKey = new Map();
+  const platOrder = p => { const i = P.indexOf(p); return i < 0 ? P.length : i; };
+  for (const v of D.videos || []) {
+    videosByRecKey.set(`v:${v.p}:${v.id}`, v);
+    if (!v.ep) continue;
+    if (!videosByEp.has(v.ep)) videosByEp.set(v.ep, []);
+    videosByEp.get(v.ep).push(v);
+  }
+  for (const list of videosByEp.values()) {
+    list.sort((a, b) => platOrder(a.p) - platOrder(b.p) || String(a.id).localeCompare(String(b.id)));
+  }
 }
 function contentSeriesLabels() {
   const names = [];
@@ -719,6 +747,7 @@ function applyFilters() {
   if (listing) { postWeekChart(); newTable(); epTable(); }
   else if (postChart) { postChart.destroy(); postChart = null; }
   renderSeriesTable();
+  if (!listing) updateDownloadHint();
 }
 
 function platformCards() {
@@ -957,17 +986,21 @@ function renderToggles() {
   });
 }
 
-function epTable() {
-  if (!D) return;
-  const nameCol = EPCOLS.find(c => c.k === "name");
-  if (nameCol) nameCol.l = episodeTerms() ? "Episode" : "Title";
+function filteredTableRows() {
   const q = document.getElementById("search").value.trim().toLowerCase();
   const cols = visibleCols();
-  let col = cols.find(c => c.k === sortKey) || EPCOLS.find(c => c.k === sortKey) || cols[0];
+  const col = cols.find(c => c.k === sortKey) || EPCOLS.find(c => c.k === sortKey) || cols[0];
   const scoped = scopedRecords();
   const rows = scoped.filter(e => !q || e.name.toLowerCase().includes(q)).sort((a, b) => {
     const x = col.s(a), y = col.s(b); return (x > y ? 1 : x < y ? -1 : 0) * sortDir;
   });
+  return {rows, scoped, cols};
+}
+function epTable() {
+  if (!D) return;
+  const nameCol = EPCOLS.find(c => c.k === "name");
+  if (nameCol) nameCol.l = episodeTerms() ? "Episode" : "Title";
+  const {rows, scoped, cols} = filteredTableRows();
   const groups = [];
   cols.forEach(c => { const g = c.grp || ""; if (groups.length && groups[groups.length - 1].g === g) groups[groups.length - 1].n++; else groups.push({g, n:1}); });
   const gh = groups.map(x => `<th class="gh" colspan="${x.n}">${x.g ? (x.g === "total" ? "All platforms" : LABEL[x.g]) : ""}</th>`).join("");
@@ -985,8 +1018,104 @@ function epTable() {
     epTable();
   });
   document.querySelectorAll("#epTable tbody tr").forEach(tr => tr.onclick = ev => onRowClick(ev, tr));
+  updateDownloadHint();
 }
 document.getElementById("search").addEventListener("input", epTable);
+
+// CSV is built from D.videos (one row per video per platform). Short keys get readable headers.
+// Rows follow the episode table: series, posted-date range, title search, and platforms left on.
+const VIDEO_KEY_LABEL = {p:"platform", cs:"content_series", ep:"episode"};
+const VIDEO_KEY_ORDER = ["p", "id", "url", "title", "posted", "cs", "ep", "views", "likes", "comments"];
+function videoColumnKeys() {
+  const present = new Set();
+  for (const v of D.videos || []) for (const k of Object.keys(v)) present.add(k);
+  const keys = VIDEO_KEY_ORDER.filter(k => present.has(k));
+  return keys.concat([...present].filter(k => !keys.includes(k)).sort());
+}
+function csvEscape(value) {
+  if (value === null || value === undefined) return "";
+  let s;
+  if (typeof value === "boolean") s = value ? "true" : "false";
+  else if (typeof value === "number") s = Number.isFinite(value) ? String(value) : "";
+  else if (typeof value === "object") s = JSON.stringify(value);
+  else s = String(value);
+  if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+function toCsv(headers, records) {
+  const lines = [headers.map(h => csvEscape(h.label)).join(",")];
+  for (const rec of records) lines.push(headers.map(h => csvEscape(h.value(rec))).join(","));
+  return lines.join("\r\n") + "\r\n";
+}
+function downloadCsv(filename, csv) {
+  const blob = new Blob(["\uFEFF" + csv], {type:"text/csv;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function exportBasename(prefix) {
+  const series = seriesSel !== "all" ? `_${seriesSel}` : "";
+  return `${prefix}_${snapshotDay()}${series}.csv`;
+}
+function videosForCsv() {
+  const hidden = new Set([...hiddenGrps].filter(p => P.includes(p)));
+  const out = [];
+  for (const rec of filteredTableRows().rows) {
+    const list = rec.kind === "episode"
+      ? (videosByEp.get(rec.key) || [])
+      : (videosByRecKey.has(rec.key) ? [videosByRecKey.get(rec.key)] : []);
+    for (const v of list) if (!hidden.has(v.p)) out.push(v);
+  }
+  return out;
+}
+function videoCsvHeaders() {
+  const used = new Set();
+  return videoColumnKeys().map(k => {
+    let label = VIDEO_KEY_LABEL[k] || k;
+    if (used.has(label)) label = k;
+    used.add(label);
+    return {label, value: v => v[k]};
+  });
+}
+function downloadVideosCsv() {
+  if (!D || !EPCOLS.length) return;
+  downloadCsv(exportBasename("interpreter-videos"), toCsv(videoCsvHeaders(), videosForCsv()));
+}
+function downloadTimelineCsv() {
+  if (!D || !Array.isArray(D.timeline)) return;
+  const metricSet = new Set();
+  for (const run of D.timeline) for (const stats of Object.values(run.platforms || {})) {
+    for (const k of Object.keys(stats || {})) metricSet.add(k);
+  }
+  const preferred = ["videos", "views", "likes", "comments", "series_views"];
+  const metrics = preferred.filter(k => metricSet.has(k)).concat([...metricSet].filter(k => !preferred.includes(k)).sort());
+  const headers = ["time", "platform", ...metrics].map(label => ({label, value: row => row[label]}));
+  const platOrder = p => { const i = P.indexOf(p); return i < 0 ? P.length : i; };
+  const records = [];
+  for (const run of D.timeline) {
+    const plats = Object.keys(run.platforms || {}).sort((a, b) => platOrder(a) - platOrder(b) || a.localeCompare(b));
+    for (const p of plats) {
+      const stats = run.platforms[p] || {};
+      const row = {time: run.time, platform: p};
+      for (const k of metrics) row[k] = Object.prototype.hasOwnProperty.call(stats, k) ? stats[k] : null;
+      records.push(row);
+    }
+  }
+  downloadCsv(`interpreter-timeline_${snapshotDay()}.csv`, toCsv(headers, records));
+}
+function updateDownloadHint() {
+  const btn = document.getElementById("downloadCsv");
+  if (!btn || !D || !EPCOLS.length) return;
+  const n = videosForCsv().length;
+  btn.title = `${n.toLocaleString()} ${n === 1 ? "row" : "rows"}, one video per platform, for the current filters.`;
+}
+document.getElementById("downloadCsv").addEventListener("click", downloadVideosCsv);
+document.getElementById("downloadTimeline").addEventListener("click", downloadTimelineCsv);
 
 function onRowClick(ev, tr) {
   const a = ev.target.closest("a[data-key]");

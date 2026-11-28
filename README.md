@@ -11,5 +11,7 @@ Features: platform totals, series vs. non-series, a sortable/searchable episode 
 views by posting week (each episode's current views assigned to its first post date, weekly bars stacked by platform), per-episode trend (click a row, or link with `#ep=<series key>`), newest episodes' early
 performance, last-updated time, and notes on data limits.
 
+**Download CSV**, a button beside the series and posted-date controls, builds a UTF-8 CSV in the browser from the loaded `videos` array: one row per video per platform, with readable headers (`p`/`cs`/`ep` become platform, content_series, episode). It follows the current series, posted-date range, title search, and any platforms switched off in the column toggles, and is named `interpreter-videos_<snapshot date>[_<series>].csv`. **Timeline CSV** is the snapshot history, one row per collection run per platform (`interpreter-timeline_<snapshot date>.csv`), and is not limited by those filters. A leading byte-order mark is included so Excel keeps accents and dashes.
+
 Hosting: GitHub Pages, "Deploy from a branch", branch `main`, folder `/ (root)`.
 Local preview: `python3 -m http.server` in this folder, then open http://localhost:8000/.
