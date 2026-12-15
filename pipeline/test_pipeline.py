@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from collect_youtube import fetch
-from stage_metrics import COLUMNS, catalog, observations, stage
+from stage_metrics import COLUMNS, coverage, edmonton_time, observations, stage
 from export_dashboard_data import export, public_url
 
 BASE=Path(__file__).resolve().parent.parent/'data'/'dashboard.json'
@@ -32,6 +32,22 @@ class TestStage(unittest.TestCase):
         self.assertEqual(result['history_rows'],self.base['history_rows']+1)
         self.assertEqual(result['last_snapshot'],'2026-12-16T08:13')
         self.assertEqual(self.base['last_snapshot'],'2026-12-12T09:16')
+
+    def test_edmonton_utc_conversion_and_old_zone_database(self):
+        ref=datetime.fromisoformat('2026-12-16T14:13:00+00:00')
+        self.assertEqual(edmonton_time(ref).isoformat(),'2026-12-16T08:13:00-06:00')
+        from datetime import timedelta, timezone
+        with patch('stage_metrics.ZoneInfo',return_value=timezone(timedelta(hours=-7))):
+            with self.assertRaisesRegex(ValueError,'Stale Alberta'):
+                edmonton_time(ref)
+
+    def test_partial_coverage(self):
+        v=next(v for v in self.base['videos'] if v['p']=='youtube')
+        obs={(v['p'],v['id']):{'views':37}}
+        summary=coverage(stage(self.base,obs,STAMP),obs)
+        self.assertEqual(summary['youtube']['metrics']['views']['observed'],1)
+        self.assertEqual(summary['youtube']['metrics']['likes']['observed'],0)
+        self.assertEqual(summary['instagram']['observed_videos'],0)
 
     def test_reviewed_new_video(self):
         ident=('youtube','NewTest0000')

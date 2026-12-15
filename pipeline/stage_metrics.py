@@ -4,7 +4,8 @@ import argparse
 import copy
 import csv
 import json
-from collections import Counter
+import sys
+from collections import Counter, defaultdict
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -62,12 +63,33 @@ def catalog(path):
     return rows
 
 
+def edmonton_time(timestamp):
+    tz=ZoneInfo('America/Edmonton')
+    reference=datetime.fromisoformat('2026-12-16T14:13:00+00:00').astimezone(tz)
+    if reference.isoformat()!='2026-12-16T08:13:00-06:00':
+        raise ValueError('Stale Alberta time data; update the runner tz database before staging')
+    if timestamp.tzinfo is None:
+        raise ValueError('Timestamp must include a UTC offset')
+    return timestamp.astimezone(tz)
+
+
+def coverage(result, obs):
+    videos=grouped(result['videos'],lambda v:v['p'])
+    runs=defaultdict(dict)
+    for (p,ident),row in obs.items():
+        runs[p][ident]=row
+    return {p:{'catalogued_videos':len(videos[p]),
+               'observed_videos':len(runs[p]),
+               'metrics':{m:{'observed':sum(m in fields for fields in runs[p].values()),
+                             'not_observed':len(videos[p])-sum(m in fields for fields in runs[p].values())}
+                          for m in METRICS}}
+            for p in HOSTS}
+
+
 def stage(previous, obs, timestamp, new_catalog=None):
     if previous['schema_version']!=2 or previous['timezone']!='America/Edmonton':
         raise ValueError('Unsupported dashboard schema')
-    if timestamp.tzinfo is None:
-        raise ValueError('Timestamp must include the Mountain UTC offset')
-    local=timestamp.astimezone(ZoneInfo('America/Edmonton'))
+    local=edmonton_time(timestamp)
     t=minute(local.replace(tzinfo=None))
     if t<=previous['last_snapshot']:
         raise ValueError('Snapshot must be newer than the prior snapshot')
@@ -157,12 +179,14 @@ def main():
     if a.output.exists():
         p.error('Choose a new staging JSON path')
     try:
-        result=stage(json.loads(a.previous.read_text()),observations(a.csv),datetime.fromisoformat(a.as_of),catalog(a.catalog) if a.catalog else None)
+        obs=observations(a.csv)
+        result=stage(json.loads(a.previous.read_text()),obs,datetime.fromisoformat(a.as_of),catalog(a.catalog) if a.catalog else None)
     except (ValueError,KeyError,TypeError) as err:
         p.error(str(err))
     with a.output.open('x',encoding='utf-8') as f:
         json.dump(result,f,ensure_ascii=False,separators=(',',':'),allow_nan=False)
         f.write('\n')
+    print(json.dumps({'staged_only':True,'coverage':coverage(result,obs)},indent=2),file=sys.stderr)
 
 
 if __name__=='__main__':
