@@ -13,5 +13,14 @@ performance, last-updated time, and notes on data limits.
 
 **Download CSV**, a button beside the series and posted-date controls, builds a UTF-8 CSV in the browser from the loaded `videos` array: one row per video per platform, with readable headers (`p`/`cs`/`ep` become platform, content_series, episode). It follows the current series, posted-date range, title search, and any platforms switched off in the column toggles, and is named `interpreter-videos_<snapshot date>[_<series>].csv`. **Timeline CSV** is the snapshot history, one row per collection run per platform (`interpreter-timeline_<snapshot date>.csv`), and is not limited by those filters. A leading byte-order mark is included so Excel keeps accents and dashes.
 
+A partial refresh records coverage in `latest_observation_coverage` and the corresponding timeline point's
+`observation_coverage`. The dashboard identifies the collection scope and whether the platform's views were
+observed or retained. Video CSVs retain the original columns and include the snapshot time, collection scope,
+actual views collection time and per-metric observation status (unknown within mixed coverage when the source
+does not distinguish individual likes/comments). Timeline CSVs include per-platform observed/unobserved counts
+and status per metric; blank coverage for older runs means not recorded, not zero or full coverage.
+Individual-video view trends use `prev_time` and `collected`, not the two latest global run dates.
+A partial snapshot can include retained counts; do not treat the export itself as a new platform observation.
+
 Hosting: GitHub Pages, "Deploy from a branch", branch `main`, folder `/ (root)`.
 Local preview: `python3 -m http.server` in this folder, then open http://localhost:8000/.

@@ -107,7 +107,8 @@
 <header>
   <h1>Interpreter Foundation Video Dashboard</h1>
   <p>Public engagement metrics across TikTok, YouTube, X, Instagram and Facebook.
-     <span id="updated" title="When the tracker last collected these public counts"></span></p>
+     <span id="updated" title="Latest collection run; totals may include previously observed counts"></span></p>
+  <p id="refreshScope" hidden style="opacity:1;font-weight:600"></p>
 </header>
 <main>
   <section class="filters" id="filterBar">
@@ -208,6 +209,52 @@ fetch("data/dashboard.json", {cache:"no-store"}).then(r => r.json()).then(d => {
 
 function has(p, m) { return (D.metrics_available[p] || []).includes(m); }
 function snapshotDay() { return D.last_snapshot.slice(0, 10); }
+// Coverage is recorded for new runs; absence on historical runs is unknown, not zero or full coverage.
+function runCoverage(time) {
+  if (time === D.last_snapshot && D.latest_observation_coverage) return D.latest_observation_coverage;
+  return (D.timeline || []).find(r => r.time === time)?.observation_coverage || null;
+}
+function metricCoverage(coverage, p, metric) { return coverage?.[p]?.metrics?.[metric] || null; }
+function observationStatus(c) {
+  if (!c || !Number.isInteger(c.observed) || !Number.isInteger(c.not_observed)) return "";
+  if (!c.observed && c.not_observed) return "retained";
+  if (!c.not_observed && c.observed) return "observed";
+  if (c.observed && c.not_observed) return "mixed";
+  return "";
+}
+function runScope(time) {
+  const c = runCoverage(time);
+  if (!c) return "";
+  const observed = P.filter(p => c[p]?.observed_videos > 0);
+  const retained = P.filter(p => c[p]?.observed_videos === 0 && c[p]?.catalogued_videos > 0);
+  if (observed.length === 1 && retained.length === P.length - 1) return LABEL[observed[0]] + "-only refresh";
+  if (retained.length || P.some(p => ["views","likes","comments"].some(m => observationStatus(metricCoverage(c,p,m)) === "mixed"))) return "Partial refresh";
+  return "";
+}
+function latestScopeText() {
+  const scope = runScope(D.last_snapshot);
+  if (!scope) return "";
+  const c = runCoverage(D.last_snapshot);
+  const retained = P.filter(p => c[p]?.observed_videos === 0 && c[p]?.catalogued_videos > 0);
+  return scope + ". " + (retained.length ? retained.map(p => LABEL[p]).join(", ") + " counts are carried forward from earlier observations." : "Totals include retained counts where metrics were not observed.");
+}
+function platformStatus(p, time = D.last_snapshot, metric = "views") {
+  return observationStatus(metricCoverage(runCoverage(time),p,metric));
+}
+function statusLabel(status) {
+  return status === "observed" ? "Observed this run" : status === "retained" ? "Carried forward" : status === "mixed" ? "Observed + retained" : "";
+}
+function videoMetricStatus(v, metric) {
+  const status = platformStatus(v.p, D.last_snapshot, metric);
+  if (status === "mixed") {
+    return metric === "views" ? (v.carried === true ? "retained" : v.carried === false ? "observed" : "") : "unknown within mixed coverage";
+  }
+  return status;
+}
+function trendStatus(t,p) {
+  if (t.observed_platforms) return t.observed_platforms.includes(p) ? "observed" : "retained";
+  return platformStatus(p,t.time);
+}
 function addDays(iso, n) {
   const d = new Date(iso + "T00:00:00Z");
   d.setUTCDate(d.getUTCDate() + n);
@@ -232,12 +279,12 @@ function videoToRecord(v) {
   const platforms = {};
   platforms[p] = {views, likes, comments, videos:1, urls: v.url ? [v.url] : []};
   const trend = [];
-  const runs = D.runs || [];
-  if (typeof v.prev_views === "number" && runs.length >= 2) {
-    trend.push({time: runs[runs.length - 2], platforms: {[p]: {views: v.prev_views}}, total_views: v.prev_views});
+  // These two timestamps belong to the post, not the global run; never relabel retained counts as fresh.
+  if (typeof v.prev_views === "number" && v.prev_time && v.collected && v.prev_time < v.collected) {
+    trend.push({time: v.prev_time, platforms: {[p]: {views: v.prev_views}}, total_views: v.prev_views, observed_platforms:[p]});
   }
-  if (runs.length) {
-    trend.push({time: runs[runs.length - 1], platforms: {[p]: {views, likes, comments}}, total_views: views || 0});
+  if (v.collected && views !== null) {
+    trend.push({time: v.collected, platforms: {[p]: {views}}, total_views: views, observed_platforms:[p]});
   }
   const name = (v.title || "").trim() || "(untitled)";
   return {
@@ -489,7 +536,7 @@ function renderSeriesTable() {
   table.innerHTML = `<thead><tr><th class="l">Series</th><th>Videos</th><th>Views</th><th>Likes</th><th>Comments</th><th>Views per video</th></tr></thead><tbody>${body}</tbody>`;
   const hidden = P.filter(p => hiddenGrps.has(p)).map(p => LABEL[p]);
   const shown = seriesTablePlatforms().map(p => LABEL[p]);
-  let text = "Snapshot totals for the latest collection run, one row per content series, sorted by views. ";
+  let text = "Latest known totals, one row per content series, sorted by views. " + (latestScopeText() ? latestScopeText() + " " : "");
   if (!shown.length) text += "Turn a platform on in the column toggles to see its views here. ";
   else text += `The total sums to overall views${hidden.length ? ` on ${shown.join(", ")}` : ""}. `;
   text += "Not affected by the posted-date range. ";
@@ -510,6 +557,7 @@ function snapshotChange(trend) {
   let value = 0, comparable = 0;
   const first = [];
   for (const p of plats) {
+    if (trendStatus(last,p) === "retained") continue;
     const a = prev.platforms[p] ? prev.platforms[p].views : null;
     const b = last.platforms[p] ? last.platforms[p].views : null;
     const aOk = typeof a === "number", bOk = typeof b === "number";
@@ -705,7 +753,10 @@ function render() {
   buildRows();
   buildSeries();
   readParams();
-  document.getElementById("updated").textContent = ` Data snapshot ${D.last_snapshot.replace("T", " ")} (${D.timezone}) · ${plural(D.runs.length, "collection run")}.`;
+  document.getElementById("updated").textContent = ` Latest collection run ${D.last_snapshot.replace("T", " ")} (${D.timezone}) · ${plural(D.runs.length, "collection run")}.`;
+  const scope = document.getElementById("refreshScope");
+  scope.textContent = latestScopeText();
+  scope.hidden = !scope.textContent;
   document.getElementById("gen").textContent = D.generated_at;
   document.getElementById("notes").innerHTML = D.notes.map(n => `<li>${esc(n)}</li>`).join("");
   document.getElementById("platLegend").innerHTML = "Platforms: " + P.map(p =>
@@ -738,7 +789,7 @@ function applyFilters() {
   document.getElementById("epHead").textContent = episodeTerms() ? "Episodes" : (seriesSel === "all" ? "All videos" : selectionHeading());
   document.getElementById("newHead").textContent = episodeTerms() ? "Newest episodes: early performance" : "Newest videos: early performance";
   document.getElementById("newNote").textContent =
-    "Age is days since the first post date. Views per day uses that age. Change is views gained since the previous snapshot on platforms that already had a view count. A platform's first appearance is not growth (Instagram views were first collected on 2026-10-01).";
+    "Age is days since the first post date. Views per day uses that age. Change compares available view observations and excludes platforms known to be carried forward at that point. A platform's first appearance is not growth (Instagram views were first collected on 2026-10-01)." + (latestScopeText() ? " " + latestScopeText() : "");
   if (selected && !rows.some(r => r.key === selected)) {
     selected = null;
     resetDetail();
@@ -762,7 +813,9 @@ function platformCards() {
     const src = stats[p]; if (!src) return "";
     const m = k => has(p, k) ? fmt(src[k]) : '<span class="na">n/a</span>';
     const viewWord = metricName(p, "views");
+    const status = statusLabel(platformStatus(p));
     return `<div class="card" style="--c:${COLOR[p]}"><h3>${LABEL[p]}</h3>
+      ${status ? `<div class="muted" style="margin-bottom:5px">${esc(status)} (views)</div>` : ""}
       <div class="big">${has(p, "views") ? fmt(src.views) : '<span class="na">n/a</span>'}</div><div class="muted">${viewWord}</div>
       <div class="kv"><span>Videos</span><b>${fmt(src.videos)}</b></div>
       <div class="kv"><span>${metricName(p, "likes")}</span><b>${m("likes")}</b></div>
@@ -802,7 +855,10 @@ function postWeeks(records) {
   });
   return {weeks, undated, plats};
 }
-function platChartLabel(p) { return LABEL[p] + (p === "x" ? " (impressions)" : ""); }
+function platChartLabel(p) {
+  const status = statusLabel(platformStatus(p));
+  return LABEL[p] + (p === "x" ? " (impressions)" : "") + (status ? " · " + status : "");
+}
 
 function postWeekChart() {
   if (postChart) { postChart.destroy(); postChart = null; }
@@ -843,12 +899,12 @@ function postWeekChart() {
         tipIdx = i; showWeekTip(weeks[i]);
       }}}}});
   const omitted = P.filter(p => !has(p, "views")).map(p => LABEL[p]);
-  let text = `Each video's current views (as of ${D.last_snapshot.replace("T", " ")}) are counted in the week it was first posted ` +
+  let text = `Each video's latest known views are counted in the week it was first posted ` +
     `(earliest post date across platforms; weeks run Monday–Sunday and are labelled by their Friday, the usual release day). ` +
     `Recent weeks have had less time to collect views. Hover a week to see its videos and per-platform views below the chart. `;
   text += omitted.length ? `${omitted.join(", ")} ${omitted.length === 1 ? "is" : "are"} omitted (no view counts in this export). ` : "";
   text += has("instagram", "views") ? "Instagram is included (tile counts, first collected 2026-10-01). " : "";
-  text += "X figures are impressions.";
+  text += "X figures are impressions." + (latestScopeText() ? " " + latestScopeText() : "");
   if (undated.length === 1) text += ` 1 video without a known post date isn't shown: ${undated[0].name}.`;
   else if (undated.length > 1 && undated.length <= 8) text += ` ${undated.length} videos without a known post date aren't shown: ${undated.map(e => e.name).join(", ")}.`;
   else if (undated.length > 8) text += ` ${undated.length} videos without a known post date aren't shown.`;
@@ -882,7 +938,14 @@ function mergeTrends(recs) {
       if (typeof m.views === "number") dest.total_views += m.views;
     }
   }
-  return [...byTime.values()].sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const latest = {};
+  return [...byTime.values()].sort((a, b) => String(a.time).localeCompare(String(b.time))).map(t => {
+    const observed = Object.keys(t.platforms);
+    Object.assign(latest,t.platforms);
+    const platforms = {...latest};
+    return {time:t.time, platforms, observed_platforms:observed,
+      total_views:Object.values(platforms).reduce((n,m) => n + (typeof m.views === "number" ? m.views : 0),0)};
+  });
 }
 function mergeVideoGroup(recs) {
   const platforms = {};
@@ -941,7 +1004,11 @@ function newTable() {
     .sort((a, b) => b.first_posted.localeCompare(a.first_posted) || a.name.localeCompare(b.name)).slice(0, 8);
   recs.forEach(r => { if (!rowMap.has(r.key)) newestAgg.set(r.key, r); });
   const cols = P.filter(p => has(p, "views"));
-  const changes = recs.map(e => snapshotChange(e.trend));
+  const changes = recs.map(e => {
+    if (runScope(D.last_snapshot) && Object.keys(e.platforms).every(p => platformStatus(p) === "retained"))
+      return {value:null,title:"No new view observation for this video in the latest partial refresh."};
+    return snapshotChange(e.trend);
+  });
   const showChange = changes.some(ch => ch.value !== null);
   document.getElementById("newTable").innerHTML = `<thead><tr><th class="l namecell">${episodeTerms() ? "Episode" : "Title"}</th><th>First posted</th><th>Age (days)</th>${cols.map(p => `<th title="${esc(p === "x" ? "Impressions" : "Views")}">${LABEL[p]}${p === "x" ? " impr." : ""}</th>`).join("")}<th>Total views</th><th>Views per day</th>${showChange ? `<th title="Comparable view change since the previous snapshot. A platform's first appearance is excluded.">Change</th>` : ""}</tr></thead><tbody>` +
     recs.map((e, i) => {
@@ -1075,12 +1142,18 @@ function videosForCsv() {
 }
 function videoCsvHeaders() {
   const used = new Set();
-  return videoColumnKeys().map(k => {
+  const headers = videoColumnKeys().map(k => {
     let label = VIDEO_KEY_LABEL[k] || k;
     if (used.has(label)) label = k;
     used.add(label);
     return {label, value: v => v[k]};
   });
+  // Keep all existing column names; add explicit status and scope to distinguish retained values.
+  headers.push({label:"snapshot_time",value:() => D.last_snapshot},
+    {label:"collection_scope",value:() => runScope(D.last_snapshot)},
+    {label:"views_collected_at",value:v => v.collected},
+    ...["views","likes","comments"].map(m => ({label:m+"_observation_status",value:v => videoMetricStatus(v,m)})));
+  return headers;
 }
 function downloadVideosCsv() {
   if (!D || !EPCOLS.length) return;
@@ -1094,7 +1167,8 @@ function downloadTimelineCsv() {
   }
   const preferred = ["videos", "views", "likes", "comments", "series_views"];
   const metrics = preferred.filter(k => metricSet.has(k)).concat([...metricSet].filter(k => !preferred.includes(k)).sort());
-  const headers = ["time", "platform", ...metrics].map(label => ({label, value: row => row[label]}));
+  const coverageFields = ["collection_scope", ...["views","likes","comments"].flatMap(m => [m+"_observation_status",m+"_observed",m+"_not_observed"])];
+  const headers = ["time", "platform", ...metrics, ...coverageFields].map(label => ({label, value: row => row[label]}));
   const platOrder = p => { const i = P.indexOf(p); return i < 0 ? P.length : i; };
   const records = [];
   for (const run of D.timeline) {
@@ -1103,6 +1177,13 @@ function downloadTimelineCsv() {
       const stats = run.platforms[p] || {};
       const row = {time: run.time, platform: p};
       for (const k of metrics) row[k] = Object.prototype.hasOwnProperty.call(stats, k) ? stats[k] : null;
+      row.collection_scope = runScope(run.time);
+      for (const m of ["views","likes","comments"]) {
+        const c = metricCoverage(run.observation_coverage,p,m);
+        row[m+"_observation_status"] = observationStatus(c);
+        row[m+"_observed"] = c?.observed ?? null;
+        row[m+"_not_observed"] = c?.not_observed ?? null;
+      }
       records.push(row);
     }
   }
@@ -1152,7 +1233,12 @@ function selectEp(key, scroll) {
   const links = P.filter(p => e.platforms[p] && (e.platforms[p].urls || []).length).map(p =>
     e.platforms[p].urls.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">${LABEL[p]}${e.platforms[p].urls.length > 1 ? " " + (i + 1) : ""}</a>`).join("")).join("");
   document.getElementById("epLinks").innerHTML = links || `<span class="muted">No post link in this export.</span>`;
-  const labels = (e.trend || []).map(t => String(t.time).replace("T", " "));
+  const trend = e.trend || [];
+  if (latestScopeText()) document.getElementById("epHint").textContent += ". " + latestScopeText() + " Trend totals can include retained views; individual video dates are observation dates.";
+  const labels = trend.map(t => {
+    const scope = runScope(t.time);
+    return String(t.time).replace("T", " ") + (scope ? " · " + scope : "");
+  });
   const ds = P.filter(p => has(p, "views") && (e.trend || []).some(t => t.platforms[p] && typeof t.platforms[p].views === "number")).map(p => ({
     label: p === "x" ? "X (impressions)" : LABEL[p],
     data: e.trend.map(t => (t.platforms[p] && typeof t.platforms[p].views === "number") ? t.platforms[p].views : null),
@@ -1161,7 +1247,12 @@ function selectEp(key, scroll) {
   ds.push({label:"Total", data:(e.trend || []).map(t => t.total_views), borderColor:COLOR.total, backgroundColor:COLOR.total, borderDash:[6, 4], tension:.2, pointRadius:4});
   if (epChart) epChart.destroy();
   epChart = new Chart(document.getElementById("epChart"), {type:"line", data:{labels, datasets:ds},
-    options:{responsive:true, interaction:{mode:"index", intersect:false}, scales:{y:{beginAtZero:true, ticks:{callback:v => v.toLocaleString()}}}}});
+    options:{responsive:true, interaction:{mode:"index", intersect:false}, scales:{y:{beginAtZero:true, ticks:{callback:v => v.toLocaleString()}}},
+      plugins:{tooltip:{callbacks:{footer:items => {
+        if (!items.length) return "";
+        const t = trend[items[0].dataIndex];
+        return P.filter(p => t.platforms[p] && trendStatus(t,p)).map(p => LABEL[p] + ": " + statusLabel(trendStatus(t,p)));
+      }}}}}});
   if (scroll) document.getElementById("epDetail").scrollIntoView({behavior:"smooth"});
 }
 </script>
